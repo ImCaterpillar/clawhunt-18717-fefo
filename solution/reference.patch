@@ -1,0 +1,147 @@
+diff -ruN workspace/concurrency_check.py reference/concurrency_check.py
+--- workspace/concurrency_check.py	1970-01-01 08:00:00
++++ reference/concurrency_check.py	2026-12-28 09:53:12
+@@ -0,0 +1,24 @@
++import os,sys,concurrent.futures
++from pathlib import Path
++BASE=Path(__file__).resolve().parent; sys.path.insert(0,str(BASE)); os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')
++import django; django.setup()
++from django.db import connections
++from wms.models import Tenant,SKU,Batch
++from reservations.models import Reservation
++from reservations.services import create_reservation
++t=Tenant.objects.order_by('code').first(); sku=SKU.objects.filter(tenant=t).order_by('code').first()
++def call(i,key,qty=1):
++ connections.close_all()
++ try:
++  r,created=create_reservation(tenant_id=t.id,sku_id=sku.id,quantity=qty,idempotency_key=key); return str(r.id),created,None
++ except Exception as e: return None,False,type(e).__name__
++with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
++ rows=list(ex.map(lambda i:call(i,f'parallel-{i}'),range(32)))
++assert sum(1 for x in rows if x[2] is None)==32, rows
++assert Reservation.objects.filter(tenant=t,idempotency_key__startswith='parallel-').count()==32
++key='same-key-50'
++with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
++ same=list(ex.map(lambda i:call(i,key),range(50)))
++assert all(x[2] is None for x in same),same
++assert Reservation.objects.filter(tenant=t,idempotency_key=key).count()==1
++print({'parallel_32_success':32,'same_key_50_reservations':1})
+diff -ruN workspace/reservations/services.py reference/reservations/services.py
+--- workspace/reservations/services.py	2026-12-28 09:53:12
++++ reference/reservations/services.py	2026-12-28 09:53:12
+@@ -1,15 +1,53 @@
+-from rest_framework.exceptions import APIException
+-class NotImplementedReservation(APIException):
+-    status_code = 501
+-    default_detail = "reservation feature is intentionally unfinished in the starter workspace"
+-    default_code = "not_implemented"
+-def fingerprint(tenant_id, sku_id, quantity):
+-    return ""
+-def _payload(reservation):
+-    return {}
+-def create_reservation(*, tenant_id, sku_id, quantity, idempotency_key):
+-    raise NotImplementedReservation()
+-def release_reservation(reservation, quantity=None):
+-    raise NotImplementedReservation()
+-def fulfill_reservation(reservation, quantity=None):
+-    raise NotImplementedReservation()
++import hashlib,json
++from django.db import transaction,IntegrityError
++from django.db.models import F
++from django.utils import timezone
++from rest_framework.exceptions import APIException,NotFound,ValidationError
++from wms.models import Tenant,SKU,Batch
++from .models import Reservation,ReservationLine,OutboxEvent
++class Conflict(APIException): status_code=409; default_code='conflict'
++def fingerprint(tenant_id,sku_id,quantity):
++ raw=json.dumps({'tenant_id':str(tenant_id),'sku_id':str(sku_id),'quantity':int(quantity)},sort_keys=True).encode(); return hashlib.sha256(raw).hexdigest()
++def _payload(r):
++ return {'id':str(r.id),'tenant_id':str(r.tenant_id),'sku_id':str(r.sku_id),'status':r.status,'requested_qty':r.requested_qty,'reserved_qty':r.reserved_qty,'lines':[{'batch_id':str(x.batch_id),'warehouse_id':str(x.batch.warehouse_id),'batch_code':x.batch.batch_code,'quantity':x.quantity,'released_qty':x.released_qty,'fulfilled_qty':x.fulfilled_qty,'expires_at':x.batch.expires_at.isoformat()} for x in r.lines.select_related('batch').order_by('batch__expires_at','batch__batch_code')]}
++def create_reservation(*,tenant_id,sku_id,quantity,idempotency_key):
++    if int(quantity)<=0: raise ValidationError({'quantity':'must be positive'})
++    fp=fingerprint(tenant_id,sku_id,quantity)
++    try:
++        with transaction.atomic():
++            tenant=Tenant.objects.filter(id=tenant_id).first(); sku=SKU.objects.filter(id=sku_id,tenant_id=tenant_id).first()
++            if not tenant or not sku: raise NotFound('tenant or sku not found')
++            existing=Reservation.objects.filter(tenant_id=tenant_id,idempotency_key=idempotency_key).first()
++            if existing:
++                if existing.request_fingerprint!=fp: raise Conflict('idempotency key reused with different request')
++                return existing,False
++            batches=list(Batch.objects.select_for_update().filter(tenant_id=tenant_id,sku_id=sku_id,available_qty__gt=0,expires_at__gt=timezone.now()).order_by('expires_at','batch_code'))
++            remaining=int(quantity); chosen=[]
++            for b in batches:
++                take=min(remaining,b.available_qty)
++                if take: chosen.append((b,take)); remaining-=take
++                if remaining==0: break
++            if remaining: raise Conflict('insufficient unexpired inventory')
++            r=Reservation.objects.create(tenant=tenant,sku=sku,idempotency_key=idempotency_key,request_fingerprint=fp,requested_qty=quantity,reserved_qty=quantity,status=Reservation.Status.ACTIVE)
++            for b,take in chosen:
++                Batch.objects.filter(pk=b.pk).update(available_qty=F('available_qty')-take,reserved_qty=F('reserved_qty')+take); ReservationLine.objects.create(reservation=r,batch=b,quantity=take)
++            OutboxEvent.objects.create(reservation=r,event_type='reservation.created',sequence=1,payload=_payload(r)); return r,True
++    except IntegrityError:
++        existing=Reservation.objects.filter(tenant_id=tenant_id,idempotency_key=idempotency_key).first()
++        if existing and existing.request_fingerprint==fp: return existing,False
++        raise Conflict('idempotency key reused with different request')
++def _change(reservation,quantity,kind):
++ with transaction.atomic():
++  r=Reservation.objects.select_for_update().get(pk=reservation.pk); lines=list(r.lines.select_for_update().select_related('batch').order_by('batch__expires_at','batch__batch_code')); outstanding=sum(x.quantity-x.released_qty-x.fulfilled_qty for x in lines); qty=outstanding if quantity is None else int(quantity)
++  if qty<=0 or qty>outstanding: raise ValidationError({'quantity':'outside outstanding amount'})
++  rem=qty
++  for line in lines:
++   avail=line.quantity-line.released_qty-line.fulfilled_qty; take=min(rem,avail)
++   if not take: continue
++   if kind=='release': Batch.objects.filter(pk=line.batch_id).update(available_qty=F('available_qty')+take,reserved_qty=F('reserved_qty')-take); line.released_qty+=take
++   else: Batch.objects.filter(pk=line.batch_id).update(reserved_qty=F('reserved_qty')-take,fulfilled_qty=F('fulfilled_qty')+take); line.fulfilled_qty+=take
++   line.save(update_fields=['released_qty','fulfilled_qty']); rem-=take
++   if not rem: break
++  now_out=sum(x.quantity-x.released_qty-x.fulfilled_qty for x in lines); r.status=Reservation.Status.ACTIVE if now_out else (Reservation.Status.RELEASED if kind=='release' else Reservation.Status.FULFILLED); r.save(update_fields=['status','updated_at']); seq=(r.events.order_by('-sequence').values_list('sequence',flat=True).first() or 0)+1; OutboxEvent.objects.create(reservation=r,event_type=f'reservation.{kind}',sequence=seq,payload={'quantity':qty,'reservation_id':str(r.id)}); return r
++def release_reservation(reservation,quantity=None): return _change(reservation,quantity,'release')
++def fulfill_reservation(reservation,quantity=None): return _change(reservation,quantity,'fulfill')
+diff -ruN workspace/reservations/tests.py reference/reservations/tests.py
+--- workspace/reservations/tests.py	2026-12-28 09:53:12
++++ reference/reservations/tests.py	2026-12-28 10:00:19
+@@ -1,10 +1,37 @@
+-from django.test import TestCase
++from django.test import TransactionTestCase
+ from rest_framework.test import APIClient
+-from wms.models import Tenant,Warehouse,SKU,Batch
+ from django.utils import timezone
+ from datetime import timedelta
+-class StarterReservationTests(TestCase):
++from wms.models import Tenant,Warehouse,SKU,Batch
++from .models import Reservation,OutboxEvent,ReservationLine
++class ReservationTests(TransactionTestCase):
+  def setUp(self):
+-  self.t=Tenant.objects.create(code='TRES',name='Reservation Tenant'); self.w=Warehouse.objects.create(tenant=self.t,code='W01',name='W01'); self.s=SKU.objects.create(tenant=self.t,code='SKU-RES',name='SKU RES'); Batch.objects.create(tenant=self.t,warehouse=self.w,sku=self.s,batch_code='B-01',expires_at=timezone.now()+timedelta(days=3),initial_qty=5,available_qty=5)
+- def test_reservation_write_is_unimplemented_in_starter(self):
+-  r=APIClient().post('/api/reservations',{'tenant_id':self.t.id,'sku_id':self.s.id,'quantity':1,'idempotency_key':'starter'},format='json'); self.assertEqual(r.status_code,501)
++  self.t=Tenant.objects.create(code='TRES',name='Reservation Tenant'); self.w1=Warehouse.objects.create(tenant=self.t,code='W01',name='W01'); self.w2=Warehouse.objects.create(tenant=self.t,code='W02',name='W02'); self.s=SKU.objects.create(tenant=self.t,code='SKU-RES',name='SKU RES'); now=timezone.now(); Batch.objects.create(tenant=self.t,warehouse=self.w1,sku=self.s,batch_code='EARLY',expires_at=now+timedelta(days=3),initial_qty=5,available_qty=5); Batch.objects.create(tenant=self.t,warehouse=self.w2,sku=self.s,batch_code='LATE',expires_at=now+timedelta(days=10),initial_qty=8,available_qty=8)
++ def test_fefo_cross_warehouse_and_idempotency(self):
++  c=APIClient(); body={'tenant_id':self.t.id,'sku_id':self.s.id,'quantity':8,'idempotency_key':'order-1'}; r=c.post('/api/reservations',body,format='json'); self.assertEqual(r.status_code,201); self.assertEqual([x['batch_code'] for x in r.data['lines']],['EARLY','LATE']); r2=c.post('/api/reservations',body,format='json'); self.assertEqual(r2.status_code,200); self.assertEqual(Reservation.objects.count(),1); self.assertEqual(OutboxEvent.objects.count(),1)
++ def test_release_and_fulfill_keep_invariants(self):
++  c=APIClient(); b={'tenant_id':self.t.id,'sku_id':self.s.id,'quantity':4,'idempotency_key':'order-2'}; r=c.post('/api/reservations',b,format='json'); self.assertEqual(r.status_code,201); rid=r.data['id']; self.assertEqual(c.post(f'/api/reservations/{rid}/release',{'quantity':2},format='json').status_code,200); b1=Batch.objects.get(batch_code='EARLY'); self.assertEqual((b1.available_qty,b1.reserved_qty),(3,2)); self.assertEqual(ReservationLine.objects.get(reservation_id=rid).released_qty,2); self.assertEqual(c.post(f'/api/reservations/{rid}/fulfill',{'quantity':2},format='json').status_code,200); b2=Batch.objects.get(batch_code='EARLY'); self.assertEqual((b2.reserved_qty,b2.fulfilled_qty),(0,2)); self.assertEqual(ReservationLine.objects.get(reservation_id=rid).fulfilled_qty,2); self.assertEqual(Reservation.objects.get(pk=rid).status,Reservation.Status.FULFILLED); self.assertEqual(OutboxEvent.objects.filter(reservation_id=rid).count(),3)
++
++ def test_expired_batch_is_not_allocated(self):
++  from rest_framework import status
++  Batch.objects.create(tenant=self.t,warehouse=self.w1,sku=self.s,batch_code='EXPIRED',expires_at=timezone.now()-timedelta(days=1),initial_qty=20,available_qty=20)
++  r=APIClient().post('/api/reservations',{'tenant_id':self.t.id,'sku_id':self.s.id,'quantity':20,'idempotency_key':'expired-only'},format='json'); self.assertEqual(r.status_code,status.HTTP_409_CONFLICT)
++ def test_same_key_different_payload_is_conflict(self):
++  c=APIClient(); body={'tenant_id':self.t.id,'sku_id':self.s.id,'quantity':1,'idempotency_key':'same-key'}; self.assertEqual(c.post('/api/reservations',body,format='json').status_code,201); body['quantity']=2; self.assertEqual(c.post('/api/reservations',body,format='json').status_code,409)
++ def test_tenant_filter_and_insufficient_inventory(self):
++  other=Tenant.objects.create(code='OTHER',name='Other'); other_s=SKU.objects.create(tenant=other,code='SKU-RES',name='Other SKU'); other_w=Warehouse.objects.create(tenant=other,code='W01',name='Other W'); Batch.objects.create(tenant=other,warehouse=other_w,sku=other_s,batch_code='OTHER',expires_at=timezone.now()+timedelta(days=3),initial_qty=50,available_qty=50)
++  c=APIClient(); r=c.post('/api/reservations',{'tenant_id':self.t.id,'sku_id':self.s.id,'quantity':9999,'idempotency_key':'too-many'},format='json'); self.assertEqual(r.status_code,409); cross=c.post('/api/reservations',{'tenant_id':self.t.id,'sku_id':other_s.id,'quantity':1,'idempotency_key':'cross'},format='json'); self.assertEqual(cross.status_code,404)
++
++ def test_parallel_requests_do_not_oversell_one_batch(self):
++  import concurrent.futures
++  from django.db import connections
++  from reservations.services import create_reservation
++  Batch.objects.filter(tenant=self.t,sku=self.s).update(available_qty=0,reserved_qty=0)
++  target=Batch.objects.create(tenant=self.t,warehouse=self.w1,sku=self.s,batch_code='LIMITED',expires_at=timezone.now()+timedelta(days=3),initial_qty=10,available_qty=10)
++  def call(i):
++   connections.close_all()
++   try: create_reservation(tenant_id=self.t.id,sku_id=self.s.id,quantity=1,idempotency_key=f'parallel-{i}'); return True
++   except Exception: return False
++   finally: connections.close_all()
++  with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex: rows=list(ex.map(call,range(32)))
++  self.assertEqual(sum(rows),10); target.refresh_from_db(); self.assertEqual((target.available_qty,target.reserved_qty),(0,10))

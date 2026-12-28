@@ -1,0 +1,76 @@
+{
+  "mutants": 10,
+  "caught": 10,
+  "results": [
+    {
+      "name": "remove_expiry_filter",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.190s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "reverse_fefo",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.198s\n\nFAILED (failures=2)"
+    },
+    {
+      "name": "skip_idempotency_replay",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.190s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "disable_idempotency_conflict",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.200s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "drop_tenant_sku_filter",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.189s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "skip_release_accounting",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.187s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "skip_fulfill_accounting",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.193s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "allow_insufficient_inventory",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.222s\n\nFAILED (failures=3)"
+    },
+    {
+      "name": "ignore_batch_available",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.193s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "drop_outbox_event",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.192s\n\nFAILED (failures=4)"
+    }
+  ]
+}

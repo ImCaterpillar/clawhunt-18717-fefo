@@ -1,0 +1,18 @@
+{
+  "score": 100,
+  "checks": [
+    {
+      "id": "files",
+      "pass": true,
+      "detail": "required files present"
+    },
+    {
+      "id": "suite",
+      "pass": true,
+      "suite": "regression",
+      "mutants": 0
+    }
+  ],
+  "suite": "regression",
+  "runtime": "executed by verify-all.sh"
+}
