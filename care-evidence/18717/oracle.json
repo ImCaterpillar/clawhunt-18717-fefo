@@ -1,0 +1,18 @@
+{
+  "score": 100,
+  "checks": [
+    {
+      "id": "files",
+      "pass": true,
+      "detail": "required files present"
+    },
+    {
+      "id": "suite",
+      "pass": true,
+      "suite": "oracle",
+      "mutants": 0
+    }
+  ],
+  "suite": "oracle",
+  "runtime": "executed by verify-all.sh"
+}

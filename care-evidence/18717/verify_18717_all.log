@@ -1,0 +1,152 @@
+{'tenants': 3, 'warehouses': 12, 'skus': 60, 'batches': 1800}
+starter_seed_counts=3,12,60,1800
+Creating test database for alias 'default'...
+Found 2 test(s).
+System check identified no issues (0 silenced).
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.008s
+
+OK
+Destroying test database for alias 'default'...
+Creating test database for alias 'default'...
+Found 7 test(s).
+System check identified no issues (0 silenced).
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.205s
+
+OK
+Destroying test database for alias 'default'...
+{'parallel_32_success': 32, 'same_key_50_reservations': 1}
+{
+  "score": 100,
+  "checks": [
+    {
+      "id": "files",
+      "pass": true,
+      "detail": "required files present"
+    },
+    {
+      "id": "suite",
+      "pass": true,
+      "suite": "regression",
+      "mutants": 0
+    }
+  ],
+  "suite": "regression",
+  "runtime": "executed by verify-all.sh"
+}
+{
+  "score": 100,
+  "checks": [
+    {
+      "id": "files",
+      "pass": true,
+      "detail": "required files present"
+    },
+    {
+      "id": "suite",
+      "pass": true,
+      "suite": "oracle",
+      "mutants": 0
+    }
+  ],
+  "suite": "oracle",
+  "runtime": "executed by verify-all.sh"
+}
+{
+  "mutants": 10,
+  "caught": 10,
+  "results": [
+    {
+      "name": "remove_expiry_filter",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.214s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "reverse_fefo",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.191s\n\nFAILED (failures=2)"
+    },
+    {
+      "name": "skip_idempotency_replay",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.198s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "disable_idempotency_conflict",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.195s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "drop_tenant_sku_filter",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.197s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "skip_release_accounting",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.196s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "skip_fulfill_accounting",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.191s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "allow_insufficient_inventory",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.213s\n\nFAILED (failures=3)"
+    },
+    {
+      "name": "ignore_batch_available",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.200s\n\nFAILED (failures=1)"
+    },
+    {
+      "name": "drop_outbox_event",
+      "replacement": true,
+      "caught": true,
+      "returncode": 1,
+      "tail": "Ran 6 tests in 0.193s\n\nFAILED (failures=4)"
+    }
+  ]
+}
+{
+  "score": 100,
+  "checks": [
+    {
+      "id": "files",
+      "pass": true,
+      "detail": "required files present"
+    },
+    {
+      "id": "suite",
+      "pass": true,
+      "suite": "mutants",
+      "mutants": 10
+    }
+  ],
+  "suite": "mutants",
+  "runtime": "executed by verify-all.sh"
+}
+VERIFY_ALL=PASS
